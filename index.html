@@ -1,0 +1,495 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Ultimate Chat — Separate Screens</title>
+<style>
+:root{--bg:#050607;--panel:#0f1314;--accent:#0ee37a;--muted:#98a0a6;}
+*{box-sizing:border-box;font-family:monospace;margin:0;padding:0;}
+html,body{height:100%;width:100%;}
+body{background:var(--bg);color:#e7f3ef;}
+#app{height:100vh;width:100vw;}
+.center-vert{display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;width:100vw;gap:12px;padding:16px;}
+.small{font-size:13px;color:var(--muted);}
+input,textarea{padding:8px;border-radius:8px;border:1px solid #17201f;background:transparent;color:#e7f3ef;}
+button{padding:8px 12px;border-radius:8px;border:none;background:var(--accent);color:#07110b;cursor:pointer;}
+button.secondary{background:#0f1720;color:var(--muted);}
+
+/* CHAT LAYOUT */
+.chat-root{height:100vh;width:100vw;display:flex;}
+.chat-container{flex:1;display:flex;overflow:hidden;height:100%;}
+.panel{width:240px;background:var(--panel);display:flex;flex-direction:column;padding:12px;gap:12px;}
+.brand{font-weight:700;color:var(--accent);font-size:16px;}
+.members{flex:1;overflow:auto;padding:6px;border-radius:8px;background:rgba(255,255,255,0.01);}
+.member{padding:8px;border-radius:6px;background:#0f1720;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;}
+.member.current{background:linear-gradient(180deg,#063022,#0a5736);}
+.status{font-size:12px;color:var(--muted);}
+
+/* chat area */
+.chat-area{flex:1;display:flex;flex-direction:column;padding:12px;background:#050607;height:100%;}
+.messages{flex:1;overflow:auto;padding:12px;border-radius:10px;background:#0a0f0e;margin-bottom:8px;}
+.msg{padding:10px;border-radius:12px;margin-bottom:12px;max-width:72%;background:#0e1616;white-space:pre-wrap;word-wrap:break-word;position:relative;}
+.msg.me{margin-left:auto;background:linear-gradient(180deg,#063022,#0a5736);}
+.msg .username{font-weight:700;margin-bottom:6px;font-size:13px;}
+.msg .reply-quote{border-left:3px solid rgba(255,255,255,0.06);padding-left:8px;margin-bottom:6px;color:var(--muted);font-size:12px;}
+.composer{display:flex;gap:8px;align-items:center;min-height:56px;}
+.composer input[type=text]{flex:1;padding:10px;border-radius:12px;border:1px solid #17201f;background:transparent;color:inherit;height:42px;}
+.btn{padding:6px 10px;border-radius:8px;background:#0f1720;border:none;color:var(--muted);cursor:pointer;}
+.btn.primary{background:var(--accent);color:#07110b;}
+.file-preview{max-width:240px;border-radius:8px;margin-top:6px;}
+audio{max-width:240px;display:block;margin-top:6px;}
+.actions{position:absolute;bottom:-36px;right:0;display:flex;gap:6px;}
+.actions button{padding:4px 8px;border-radius:6px;background:#0f1720;color:var(--muted);border:none;cursor:pointer;}
+.reply-preview{background:rgba(255,255,255,0.02);padding:8px;border-left:3px solid var(--accent);border-radius:6px;margin-bottom:6px;width:100%;font-size:13px;color:var(--muted);display:flex;justify-content:space-between;align-items:center;}
+.reaction-bubble{display:inline-block;margin-left:8px;padding:2px 6px;border-radius:999px;background:rgba(255,255,255,0.04);font-size:12px;}
+#fileInput{display:none;}
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<script>
+/* ========= Configuration & persistent state ========= */
+const MASTER_PASSWORD = "x21B";
+
+/* localStorage keys */
+const KEY_USERS = "uc_users_v1";
+const KEY_MESSAGES = "uc_messages_v1";
+const KEY_LOGGED = "uc_loggedUser_v1";
+/* sessionStorage for master unlocked and online users per session */
+const KEY_MASTER_UNLOCKED = "uc_master_unlocked_v1"; // "1" when master entered (persist across reloads)
+const KEY_ONLINE = "uc_online_v1";
+
+/* load state helpers */
+function loadUsers(){ return JSON.parse(localStorage.getItem(KEY_USERS) || "{}"); }
+function saveUsers(u){ localStorage.setItem(KEY_USERS, JSON.stringify(u)); }
+function loadMessages(){ return JSON.parse(localStorage.getItem(KEY_MESSAGES) || "{}"); }
+function saveMessages(m){ localStorage.setItem(KEY_MESSAGES, JSON.stringify(m)); }
+function loadOnline(){ return JSON.parse(sessionStorage.getItem(KEY_ONLINE) || "{}"); }
+function saveOnline(o){ sessionStorage.setItem(KEY_ONLINE, JSON.stringify(o)); }
+
+/* runtime variables */
+let users = loadUsers();
+let messages = loadMessages(); // object mapping id -> message
+let onlineUsers = loadOnline();
+let loggedUser = localStorage.getItem(KEY_LOGGED) || null; // username or null
+let replyingTo = null; // id of message being replied to
+
+/* single DOM mount point */
+const app = document.getElementById("app");
+
+/* ========== Utility helpers ========== */
+function escapeHtml(s){ if(!s) return ""; return s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]); }
+function notify(text){ if(!('Notification' in window)) return; if(Notification.permission === "granted"){ new Notification(text); } else if(Notification.permission !== "denied"){ Notification.requestPermission(); } }
+function nowTs(){ return Date.now(); }
+
+/* ========== Clear & render one-screen-only pattern ========== */
+function clearApp(){ app.innerHTML = ""; replyingTo = null; }
+
+function renderMasterScreen(){
+  clearApp();
+  const html = `
+    <div class="center-vert">
+      <h2>Enter Master Password</h2>
+      <input id="masterInput" type="password" placeholder="Master Password" />
+      <div style="display:flex;gap:8px;margin-top:8px;">
+        <button id="masterBtn">Submit</button>
+      </div>
+      <p id="masterMsg" class="small"></p>
+    </div>
+  `;
+  app.innerHTML = html;
+  const masterInput = document.getElementById("masterInput");
+  const masterBtn = document.getElementById("masterBtn");
+  const masterMsg = document.getElementById("masterMsg");
+  masterInput.addEventListener("keydown", e=>{ if(e.key==="Enter") masterBtn.click(); });
+  masterBtn.addEventListener("click", ()=>{
+    const val = (masterInput.value || "").trim();
+    if(val !== MASTER_PASSWORD){
+      masterMsg.textContent = "Wrong master password";
+      return;
+    }
+    // mark unlocked for next load, then reload to proceed to login/register (or chat if already logged)
+    sessionStorage.setItem(KEY_MASTER_UNLOCKED, "1");
+    // reload to enforce separate DOM for next step
+    location.reload();
+  });
+}
+
+function renderLoginRegisterScreen(){
+  clearApp();
+  const html = `
+    <div class="center-vert">
+      <h2>Login / Register</h2>
+      <input id="usernameInput" type="text" placeholder="Username" />
+      <input id="passwordInput" type="password" placeholder="Password" />
+      <div style="display:flex;gap:8px;margin-top:8px;">
+        <button id="loginBtn">Login</button>
+        <button id="registerBtn" class="secondary">Register</button>
+      </div>
+      <p id="loginMessage" class="small"></p>
+    </div>
+  `;
+  app.innerHTML = html;
+  const usernameInput = document.getElementById("usernameInput");
+  const passwordInput = document.getElementById("passwordInput");
+  const loginMessage = document.getElementById("loginMessage");
+  document.getElementById("registerBtn").addEventListener("click", ()=>{
+    const u = (usernameInput.value||"").trim();
+    const p = (passwordInput.value||"").trim();
+    if(!u || !p){ loginMessage.textContent = "Enter username & password"; return; }
+    if(users[u]){ loginMessage.textContent = "User exists"; return; }
+    users[u] = { password: p };
+    saveUsers(users);
+    loginMessage.textContent = "Registered — now login.";
+  });
+  document.getElementById("loginBtn").addEventListener("click", ()=>{
+    const u = (usernameInput.value||"").trim();
+    const p = (passwordInput.value||"").trim();
+    if(!u || !p){ loginMessage.textContent = "Enter username & password"; return; }
+    if(!users[u] || users[u].password !== p){ loginMessage.textContent = "Wrong username/password"; return; }
+    // login success: persist and reload to chat
+    localStorage.setItem(KEY_LOGGED, u);
+    loggedUser = u;
+    onlineUsers[u] = true;
+    saveOnline(onlineUsers);
+    // reload to ensure only chat DOM is injected
+    location.reload();
+  });
+}
+
+function renderChatScreen(){
+  clearApp();
+  // ensure loggedUser present
+  loggedUser = localStorage.getItem(KEY_LOGGED);
+  if(!loggedUser || !users[loggedUser]){
+    // unexpected — go back to login
+    sessionStorage.removeItem(KEY_MASTER_UNLOCKED);
+    location.reload();
+    return;
+  }
+  // set online flag for this tab
+  onlineUsers[loggedUser] = true;
+  saveOnline(onlineUsers);
+
+  // build DOM
+  const html = `
+    <div class="chat-root">
+      <div class="chat-container">
+        <div class="panel">
+          <div class="brand">Members</div>
+          <div class="members" id="memberList"></div>
+          <div style="display:flex;gap:6px;">
+            <button class="btn" id="logoutBtn">Logout</button>
+            <button class="btn" id="clearMessagesBtn">Clear msgs</button>
+          </div>
+        </div>
+
+        <div class="chat-area">
+          <div class="messages" id="messages"></div>
+
+          <div id="replyPreviewWrap" style="display:none;margin-bottom:8px;">
+            <div class="reply-preview">
+              <div id="replyPreviewText"></div>
+              <button id="cancelReplyBtn" class="btn">✖</button>
+            </div>
+          </div>
+
+          <div class="composer">
+            <input id="txtMessage" type="text" placeholder="Type message..." />
+            <button id="sendBtn" class="btn primary">Send</button>
+            <button id="imageBtn" class="btn">📷</button>
+            <input id="fileInput" type="file" accept="image/*,audio/*"/>
+            <button id="recordBtn" class="btn">🎤</button>
+            <button id="stopRecordBtn" class="btn">⏹</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+  app.innerHTML = html;
+
+  // attach behaviors & render data
+  renderMembersList();
+  renderMessagesList();
+  bindChatBehaviors();
+  // ask for notification permission so user isn't surprised later
+  if ("Notification" in window && Notification.permission !== "granted" && Notification.permission !== "denied") {
+    Notification.requestPermission();
+  }
+}
+
+/* ========== Chat rendering & behaviors ========== */
+
+function renderMembersList(){
+  const memberList = document.getElementById("memberList");
+  memberList.innerHTML = "";
+  const allUsers = Object.keys(users).sort((a,b)=> a===loggedUser? -1 : b===loggedUser? 1 : a.localeCompare(b));
+  allUsers.forEach(u=>{
+    const el = document.createElement("div");
+    el.className = "member" + (u === loggedUser ? " current" : "");
+    const status = (loadOnline()[u]) ? "Online" : "Offline";
+    el.innerHTML = `<span>${escapeHtml(u)}</span><span class="status">${status}</span>`;
+    memberList.appendChild(el);
+  });
+}
+
+function renderMessagesList(){
+  const wrap = document.getElementById("messages");
+  wrap.innerHTML = "";
+  const list = Object.values(messages).sort((a,b)=> a.ts - b.ts);
+  list.forEach(m=>{
+    const el = document.createElement("div");
+    el.className = "msg" + (m.username === loggedUser ? " me" : "");
+    // reply quote
+    let replyHtml = "";
+    if(m.replyTo && messages[m.replyTo]){
+      const orig = messages[m.replyTo];
+      const short = (orig.text && orig.text.length > 120) ? orig.text.slice(0,120) + "…" : orig.text;
+      replyHtml = `<div class="reply-quote"><strong>${escapeHtml(orig.username)}:</strong> ${escapeHtml(short)}</div>`;
+    }
+    // content
+    let contentHtml = "";
+    if(m.type === "image"){
+      contentHtml = `<img class="file-preview" src="${m.text}" />`;
+    } else if(m.type === "audio"){
+      contentHtml = `<audio controls src="${m.text}"></audio>`;
+    } else {
+      contentHtml = `<div>${escapeHtml(m.text)}</div>`;
+    }
+    // reactions display
+    let reactionsHtml = "";
+    if(m.reactions){
+      for(const k in m.reactions){
+        reactionsHtml += `<span class="reaction-bubble">${escapeHtml(k)} ${m.reactions[k]}</span>`;
+      }
+    }
+    el.innerHTML = `<div class="username">${escapeHtml(m.username)}</div>${replyHtml}${contentHtml}${reactionsHtml}`;
+    // attach long-press handlers for actions (reply/edit/delete/react)
+    attachLongPress(el, m);
+    wrap.appendChild(el);
+  });
+  // auto-scroll
+  const wrapEl = document.getElementById("messages");
+  wrapEl.scrollTop = wrapEl.scrollHeight;
+}
+
+/* Long-press implementation (mouse + touch) */
+function attachLongPress(el, message){
+  let timer = null;
+  const start = (ev)=>{
+    ev.preventDefault?.();
+    timer = setTimeout(()=> showActionMenu(el, message), 600);
+  };
+  const cancel = ()=>{ if(timer){ clearTimeout(timer); timer = null; } };
+  el.addEventListener("mousedown", start);
+  el.addEventListener("touchstart", start);
+  el.addEventListener("mouseup", cancel);
+  el.addEventListener("mouseleave", cancel);
+  el.addEventListener("touchend", cancel);
+  el.addEventListener("touchcancel", cancel);
+}
+
+/* Show an actions menu attached to element */
+function showActionMenu(el, message){
+  // remove existing actions on this element
+  const prev = el.querySelector(".actions");
+  if(prev) prev.remove();
+  const box = document.createElement("div");
+  box.className = "actions";
+  // Reply (always)
+  const btnReply = document.createElement("button"); btnReply.textContent = "Reply";
+  btnReply.onclick = (ev)=>{
+    ev.stopPropagation();
+    startReplyTo(message.id);
+    box.remove();
+  };
+  box.appendChild(btnReply);
+  // React (simple set) - quick emoji list
+  const emojis = ["👍","❤️","😂","😮"];
+  emojis.forEach(e=>{
+    const b = document.createElement("button"); b.textContent = e;
+    b.onclick = (ev)=>{ ev.stopPropagation(); addReaction(message.id, e); box.remove(); };
+    box.appendChild(b);
+  });
+  // Edit/Delete only for author
+  if(message.username === loggedUser){
+    const edit = document.createElement("button"); edit.textContent = "Edit";
+    edit.onclick = (ev)=>{ ev.stopPropagation(); startEdit(message.id); box.remove(); };
+    box.appendChild(edit);
+    const del = document.createElement("button"); del.textContent = "Delete";
+    del.onclick = (ev)=>{ ev.stopPropagation(); removeMessage(message.id); box.remove(); };
+    box.appendChild(del);
+  }
+  el.appendChild(box);
+}
+
+/* ===== reactions ===== */
+function addReaction(id, emoji){
+  if(!messages[id]) return;
+  messages[id].reactions = messages[id].reactions || {};
+  messages[id].reactions[emoji] = (messages[id].reactions[emoji] || 0) + 1;
+  saveMessages(messages);
+  renderMessagesList();
+}
+
+/* ===== edit/delete/reply implementations ===== */
+function startEdit(id){
+  const m = messages[id];
+  if(!m) return;
+  const newText = prompt("Edit message:", m.text);
+  if(newText === null) return;
+  m.text = newText;
+  messages[id] = m;
+  saveMessages(messages);
+  renderMessagesList();
+}
+function removeMessage(id){
+  if(!messages[id]) return;
+  delete messages[id];
+  saveMessages(messages);
+  renderMessagesList();
+}
+function startReplyTo(id){
+  if(!messages[id]) return;
+  replyingTo = id;
+  const orig = messages[id];
+  const short = (orig.text && orig.text.length > 250) ? orig.text.slice(0,250)+"…" : orig.text;
+  const previewWrap = document.getElementById("replyPreviewWrap");
+  const previewText = document.getElementById("replyPreviewText");
+  previewText.innerHTML = `<strong>${escapeHtml(orig.username)}</strong>: ${escapeHtml(short)}`;
+  previewWrap.style.display = "block";
+  document.getElementById("txtMessage").focus();
+}
+
+/* ===== sending text messages (supports reply) ===== */
+function sendTextMessage(){
+  const input = document.getElementById("txtMessage");
+  const txt = (input.value || "").trim();
+  if(!txt) return;
+  const id = (loggedUser || "anon") + "-" + nowTs();
+  messages[id] = { id, username: loggedUser, text: txt, type: "text", ts: nowTs(), replyTo: replyingTo || null, reactions: {} };
+  saveMessages(messages);
+  // clear reply
+  replyingTo = null;
+  document.getElementById("replyPreviewWrap").style.display = "none";
+  input.value = "";
+  renderMessagesList();
+  notify("New message");
+}
+
+/* ===== file image/audio upload via hidden input ===== */
+function bindChatBehaviors(){
+  document.getElementById("sendBtn").addEventListener("click", sendTextMessage);
+  document.getElementById("txtMessage").addEventListener("keydown", e=>{ if(e.key==="Enter"){ e.preventDefault(); sendTextMessage(); } });
+
+  document.getElementById("imageBtn").addEventListener("click", ()=> document.getElementById("fileInput").click());
+  document.getElementById("fileInput").addEventListener("change", (ev)=>{
+    const f = ev.target.files && ev.target.files[0];
+    if(!f) return;
+    const reader = new FileReader();
+    reader.onload = ()=>{
+      if(f.type.startsWith("image/")){
+        addMedia("image", reader.result);
+      } else if(f.type.startsWith("audio/")){
+        addMedia("audio", reader.result);
+      }
+      document.getElementById("fileInput").value = "";
+    };
+    reader.readAsDataURL(f);
+  });
+
+  // audio record start/stop; store as dataURL (so persists)
+  document.getElementById("recordBtn").addEventListener("click", async ()=>{
+    try{
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      recorder = new MediaRecorder(stream);
+      let chunks = [];
+      recorder.ondataavailable = e => chunks.push(e.data);
+      recorder.onstop = async ()=>{
+        const blob = new Blob(chunks, { type: "audio/webm" });
+        // convert blob -> dataURL for persistence
+        const r = new FileReader();
+        r.onload = ()=> addMedia("audio", r.result);
+        r.readAsDataURL(blob);
+      };
+      recorder.start();
+    }catch(err){
+      alert("Microphone access denied or not available.");
+    }
+  });
+  document.getElementById("stopRecordBtn").addEventListener("click", ()=>{
+    if(recorder && recorder.state !== "inactive") recorder.stop();
+  });
+
+  // cancel reply
+  document.getElementById("cancelReplyBtn").addEventListener("click", ()=>{
+    replyingTo = null; document.getElementById("replyPreviewWrap").style.display = "none";
+  });
+
+  // logout
+  document.getElementById("logoutBtn").addEventListener("click", ()=>{
+    // remove online mark for this session and reload to login (masterUnlocked remains)
+    const logged = localStorage.getItem(KEY_LOGGED);
+    if(logged){
+      const online = loadOnline(); delete online[logged]; saveOnline(online);
+    }
+    localStorage.removeItem(KEY_LOGGED);
+    location.reload();
+  });
+
+  // clear messages (developer helper)
+  document.getElementById("clearMessagesBtn").addEventListener("click", ()=>{
+    if(confirm("Clear all local messages?")){ messages = {}; saveMessages(messages); renderMessagesList(); }
+  });
+}
+
+function addMedia(kind, dataUrl){
+  const id = (loggedUser || "anon") + "-" + nowTs();
+  messages[id] = { id, username: loggedUser, text: dataUrl, type: kind, ts: nowTs(), replyTo: replyingTo || null, reactions: {} };
+  saveMessages(messages);
+  replyingTo = null;
+  document.getElementById("replyPreviewWrap").style.display = "none";
+  renderMessagesList();
+  notify("New media message");
+}
+
+/* ===== notify permission prompt on first use ===== */
+if("Notification" in window && Notification.permission !== "granted" && Notification.permission !== "denied"){
+  // prompt on first load but quietly
+  try{ Notification.requestPermission(); }catch(e){}
+}
+
+/* ========== Boot logic: decide which screen to render ========== */
+/*
+Flow demanded by you:
+- Always show master screen first until master unlocked (store flag in sessionStorage so it persists through reload but not across closed tabs).
+- When master correct -> set flag and reload -> then show login/register if no logged user -> on successful login/register set logged user and reload -> chat.
+- Each screen is injected as its own DOM (not hidden sections).
+*/
+(function boot(){
+  // prefer sessionStorage for master unlocked per your earlier idea that master is required each browsing session.
+  const masterUnlocked = sessionStorage.getItem(KEY_MASTER_UNLOCKED) === "1";
+  loggedUser = localStorage.getItem(KEY_LOGGED) || null;
+
+  if(!masterUnlocked){
+    renderMasterScreen();
+    return;
+  }
+  // master already unlocked for this session
+  if(!loggedUser){
+    renderLoginRegisterScreen();
+    return;
+  }
+  // logged user exists -> render chat
+  renderChatScreen();
+})();
+
+/* ensure helper loaders are in scope for functions above */
+function loadOnline(){ return JSON.parse(sessionStorage.getItem(KEY_ONLINE) || "{}"); }
+function saveOnline(o){ sessionStorage.setItem(KEY_ONLINE, JSON.stringify(o || onlineUsers)); }
+function saveMessagesWrapper(){ saveMessages(messages); }
+</script>
+</body>
+</html>
